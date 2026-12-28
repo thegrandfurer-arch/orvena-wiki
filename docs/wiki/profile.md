@@ -1,7 +1,7 @@
 # Личный профиль
 
-Авторизация и личные профили появятся после подключения GitHub OAuth и серверной части.
+Войдите через GitHub, чтобы управлять своим профилем и личными черновиками.
 
-<div id="op-profile"><p>Статус: не подключено.</p></div>
+[Открыть личный кабинет](https://orvena-api.thegrandfurer.workers.dev/account){ .md-button .md-button--primary }
 
-[Портал редактора](editor.md)
+[Мои черновики](https://orvena-api.thegrandfurer.workers.dev/drafts) · [Портал редактора](editor.md)
