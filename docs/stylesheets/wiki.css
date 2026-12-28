@@ -10,3 +10,6 @@
 .md-typeset .infobox {float:right;width: min(100%, 19rem);margin:0 0 1rem 1rem;padding:.65rem;border:1px solid var(--md-default-fg-color--lightest);background:var(--md-code-bg-color);font-size:.72rem}
 .md-typeset .infobox table {width:100%;font-size:inherit}
 @media(max-width:600px){.md-typeset .infobox{float:none;width:100%;margin:1rem 0}}
+
+.md-typeset .wiki-actions {display:flex;flex-wrap:wrap;gap:.3rem 1rem;border-bottom:1px solid var(--md-default-fg-color--lightest);padding:.5rem 0;margin-bottom:1rem;font-size:.72rem}
+.md-typeset .wiki-actions a {padding:.25rem 0}
