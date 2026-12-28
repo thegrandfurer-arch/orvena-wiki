@@ -1,0 +1,13 @@
+{
+  "name": "orvenopedia-backend",
+  "private": true,
+  "version": "0.0.3-1",
+  "type": "module",
+  "scripts": {
+    "check": "node --check backend/worker.js",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}
