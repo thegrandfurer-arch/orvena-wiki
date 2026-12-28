@@ -14,15 +14,18 @@ function redirect(location,cookies=[]){
 }
 
 const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-function page(title,body){return new Response('<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+esc(title)+'</title><style>body{max-width:900px;margin:2rem auto;padding:0 1rem;font:16px system-ui;color:#222;background:#fafafa}h1,h2{font-family:Georgia,serif}a{color:#245b96}label{display:block;margin:1rem 0}input,textarea,select,button{font:inherit;padding:.4rem}textarea{display:block;width:95%;min-height:6rem}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:.4rem;text-align:left}nav{border-bottom:1px solid #ccc;padding-bottom:1rem}@media(prefers-color-scheme:dark){body{background:#181818;color:#ddd}a{color:#9bc5ff}}</style><nav><a href="https://thegrandfurer-arch.github.io/orvena-wiki/">Орвенопедия</a> · <a href="/account">Кабинет</a></nav><h1>'+esc(title)+'</h1>'+body+'</html>',{headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer"}});}
+function page(title,body){return new Response('<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+esc(title)+'</title><style>body{max-width:900px;margin:2rem auto;padding:0 1rem;font:16px system-ui;color:#222;background:#fafafa}h1,h2{font-family:Georgia,serif}a{color:#245b96}label{display:block;margin:1rem 0}input,textarea,select,button{font:inherit;padding:.4rem}textarea{display:block;width:95%;min-height:6rem}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:.4rem;text-align:left}nav{border-bottom:1px solid #ccc;padding-bottom:1rem}@media(prefers-color-scheme:dark){body{background:#181818;color:#ddd}a{color:#9bc5ff}}</style><nav><a href="https://thegrandfurer-arch.github.io/orvena-wiki/">Орвенопедия</a> · <a href="/account">Кабинет</a> · <a href="/drafts">Черновики</a></nav><h1>'+esc(title)+'</h1>'+body+'</html>',{headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer"}});}
 
+function draftForm(id,path,body){
+ return '<form method="post" action="/drafts/save"><input type="hidden" name="id" value="'+esc(id)+'"><label>Путь статьи (например states/example.md)<input required name="path" maxlength="240" value="'+esc(path)+'"></label><label>Markdown<textarea name="body" maxlength="100000" style="min-height:24rem;font-family:monospace">'+esc(body)+'</textarea></label><button>Сохранить черновик</button> <button formaction="/drafts/preview">Предпросмотр текста</button></form>';
+}
 export default {async fetch(request,env){
  const url=new URL(request.url), now=Math.floor(Date.now()/1000);
  const db=env.DB;
  try {
 
  const path=url.pathname;
- if(["/account","/admin","/account/save","/admin/role"].includes(path)){
+ if(["/account","/admin","/account/save","/admin/role","/drafts","/drafts/edit","/drafts/save","/drafts/delete","/drafts/preview"].includes(path)){
  const session=cookie(request,"__Host-op_session");
  const me=session?await db.prepare("SELECT p.* FROM sessions s JOIN profiles p ON p.github_id=s.github_id WHERE s.token_hash=? AND s.expires_at>?").bind(await hash(session),now).first():null;
  if(!me) return redirect(BASE+"/auth/login");
@@ -31,6 +34,19 @@ export default {async fetch(request,env){
  if(request.method==="POST"){
  if(request.headers.get("Origin")!==BASE) return json({error:"Forbidden"},403);
  const f=await request.formData();
+ if(path==="/drafts/save"||path==="/drafts/preview"){
+ const id=String(f.get("id")||""), article=String(f.get("path")||"").trim(), body=String(f.get("body")||"");
+ if(!/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*\.md$/.test(article)||article.length>240||body.length>100000) return json({error:"Invalid draft"},400);
+ if(id&&!await db.prepare("SELECT id FROM drafts WHERE id=? AND owner_id=?").bind(id,me.github_id).first()) return json({error:"Not found"},404);
+ if(path==="/drafts/preview") return page("Предпросмотр исходного текста",'<p>Безопасный текстовый просмотр Markdown (без HTML).</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere">'+esc(body)+'</pre>'+draftForm(id,article,body));
+ const key=id||crypto.randomUUID();
+ await db.prepare("INSERT INTO drafts(id,owner_id,path,body) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET path=excluded.path,body=excluded.body,updated_at=CURRENT_TIMESTAMP WHERE drafts.owner_id=excluded.owner_id").bind(key,me.github_id,article,body).run();
+ return redirect(BASE+"/drafts/edit?id="+encodeURIComponent(key));
+ }
+ if(path==="/drafts/delete"){
+ await db.prepare("DELETE FROM drafts WHERE id=? AND owner_id=?").bind(String(f.get("id")||""),me.github_id).run();
+ return redirect(BASE+"/drafts");
+ }
  if(path==="/account/save"){
  const nickname=String(f.get("nickname")||"").trim(),bio=String(f.get("bio")||"");
  if(!nickname||nickname.length>60||bio.length>2000) return json({error:"Invalid profile"},400);
@@ -49,6 +65,16 @@ export default {async fetch(request,env){
  return json({error:"Method not allowed"},405);
  }
  if(request.method!=="GET") return json({error:"Method not allowed"},405);
+ if(path==="/drafts"){
+ const rows=(await db.prepare("SELECT id,path,updated_at FROM drafts WHERE owner_id=? ORDER BY updated_at DESC LIMIT 200").bind(me.github_id).all()).results;
+ return page("Мои черновики",'<p><a href="/drafts/edit">Создать статью</a></p><table><tr><th>Статья</th><th>Изменено</th></tr>'+rows.map(d=>'<tr><td><a href="/drafts/edit?id='+encodeURIComponent(d.id)+'">'+esc(d.path)+'</a></td><td>'+esc(d.updated_at)+'</td></tr>').join("")+'</table>');
+ }
+ if(path==="/drafts/edit"){
+ const id=url.searchParams.get("id");
+ const d=id?await db.prepare("SELECT * FROM drafts WHERE id=? AND owner_id=?").bind(id,me.github_id).first():{id:"",path:"",body:""};
+ if(!d)return json({error:"Not found"},404);
+ return page("Редактор статьи",draftForm(d.id,d.path,d.body)+(id?'<form method="post" action="/drafts/delete"><input type="hidden" name="id" value="'+esc(id)+'"><button>Удалить черновик</button></form>':''));
+ }
  if(path==="/account"){
  return page("Личный кабинет",'<p>Роль: '+esc(me.role)+'</p><form method="post" action="/account/save"><label>Псевдоним<input name="nickname" maxlength="60" required value="'+esc(me.nickname)+'"></label><label>Описание<textarea name="bio" maxlength="2000">'+esc(me.bio)+'</textarea></label><label><input type="checkbox" name="public" '+(me.public_profile?'checked':'')+'> Публичный профиль</label><button>Сохранить</button></form>'+(admin?'<p><a href="/admin">Администрация</a></p>':'')+'<form method="post" action="/auth/logout"><button>Выйти</button></form>');
  }
