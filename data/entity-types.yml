@@ -1,0 +1,13 @@
+version: 1
+entity_types:
+  - state
+  - person
+  - event
+  - organization
+  - territory
+  - document
+  - ideology
+  - economy
+  - culture
+  - technology
+canon_statuses: [draft, review, canon, deprecated]
