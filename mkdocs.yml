@@ -1,0 +1,45 @@
+site_name: Орвенопедия
+site_description: Всемирная энциклопедия Орвены
+site_url: https://thegrandfurer-arch.github.io/orvena-wiki/
+theme:
+  name: material
+  language: ru
+  palette:
+    - scheme: default
+      primary: white
+      accent: blue
+      toggle:
+        icon: material/weather-night
+        name: Тёмная тема
+    - scheme: slate
+      primary: black
+      accent: light-blue
+      toggle:
+        icon: material/weather-sunny
+        name: Светлая тема
+  features:
+    - navigation.tabs
+    - navigation.indexes
+    - navigation.top
+    - search.suggest
+    - search.highlight
+plugins:
+  - search:
+      lang: ru
+markdown_extensions:
+  - attr_list
+  - md_in_html
+  - admonition
+  - tables
+  - toc:
+      permalink: true
+extra_css:
+  - stylesheets/wiki.css
+nav:
+  - Главная: index.md
+  - Государства: states/index.md
+  - История: history/index.md
+  - География: geography/index.md
+  - Экономика: economy/index.md
+  - Общество: society/index.md
+  - Атлас: atlas/index.md
