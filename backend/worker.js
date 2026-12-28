@@ -12,10 +12,53 @@ function redirect(location,cookies=[]){
  for(const c of cookies) headers.append("Set-Cookie",c);
  return new Response(null,{status:303,headers});
 }
+
+const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function page(title,body){return new Response('<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+esc(title)+'</title><style>body{max-width:900px;margin:2rem auto;padding:0 1rem;font:16px system-ui;color:#222;background:#fafafa}h1,h2{font-family:Georgia,serif}a{color:#245b96}label{display:block;margin:1rem 0}input,textarea,select,button{font:inherit;padding:.4rem}textarea{display:block;width:95%;min-height:6rem}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:.4rem;text-align:left}nav{border-bottom:1px solid #ccc;padding-bottom:1rem}@media(prefers-color-scheme:dark){body{background:#181818;color:#ddd}a{color:#9bc5ff}}</style><nav><a href="https://thegrandfurer-arch.github.io/orvena-wiki/">Орвенопедия</a> · <a href="/account">Кабинет</a></nav><h1>'+esc(title)+'</h1>'+body+'</html>',{headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer"}});}
+
 export default {async fetch(request,env){
  const url=new URL(request.url), now=Math.floor(Date.now()/1000);
  const db=env.DB;
  try {
+
+ const path=url.pathname;
+ if(["/account","/admin","/account/save","/admin/role"].includes(path)){
+ const session=cookie(request,"__Host-op_session");
+ const me=session?await db.prepare("SELECT p.* FROM sessions s JOIN profiles p ON p.github_id=s.github_id WHERE s.token_hash=? AND s.expires_at>?").bind(await hash(session),now).first():null;
+ if(!me) return redirect(BASE+"/auth/login");
+ const admin=me.role==="founder"||me.role==="admin";
+ if(path.startsWith("/admin")&&!admin) return json({error:"Forbidden"},403);
+ if(request.method==="POST"){
+ if(request.headers.get("Origin")!==BASE) return json({error:"Forbidden"},403);
+ const f=await request.formData();
+ if(path==="/account/save"){
+ const nickname=String(f.get("nickname")||"").trim(),bio=String(f.get("bio")||"");
+ if(!nickname||nickname.length>60||bio.length>2000) return json({error:"Invalid profile"},400);
+ await db.prepare("UPDATE profiles SET nickname=?,bio=?,public_profile=? WHERE github_id=?").bind(nickname,bio,f.get("public")==="on"?1:0,me.github_id).run();
+ return redirect(BASE+"/account");
+ }
+ if(path==="/admin/role"){
+ const id=Number(f.get("id")),role=String(f.get("role"));
+ const roles=["participant","editor","senior_editor","canon_reviewer","admin"];
+ if(!Number.isSafeInteger(id)||id===me.github_id||!roles.includes(role)||me.role!=="founder") return json({error:"Forbidden"},403);
+ const result=await db.prepare("UPDATE profiles SET role=? WHERE github_id=? AND role!='founder'").bind(role,id).run();
+ if(result.meta.changes!==1) return json({error:"User unavailable"},404);
+ await db.prepare("INSERT INTO audit_log(actor_id,action,target) VALUES (?,?,?)").bind(me.github_id,"role:"+role,String(id)).run();
+ return redirect(BASE+"/admin");
+ }
+ return json({error:"Method not allowed"},405);
+ }
+ if(request.method!=="GET") return json({error:"Method not allowed"},405);
+ if(path==="/account"){
+ return page("Личный кабинет",'<p>Роль: '+esc(me.role)+'</p><form method="post" action="/account/save"><label>Псевдоним<input name="nickname" maxlength="60" required value="'+esc(me.nickname)+'"></label><label>Описание<textarea name="bio" maxlength="2000">'+esc(me.bio)+'</textarea></label><label><input type="checkbox" name="public" '+(me.public_profile?'checked':'')+'> Публичный профиль</label><button>Сохранить</button></form>'+(admin?'<p><a href="/admin">Администрация</a></p>':'')+'<form method="post" action="/auth/logout"><button>Выйти</button></form>');
+ }
+ if(path==="/admin"){
+ const users=(await db.prepare("SELECT github_id,nickname,role FROM profiles ORDER BY github_id LIMIT 200").all()).results;
+ const logs=(await db.prepare("SELECT actor_id,action,target,created_at FROM audit_log ORDER BY id DESC LIMIT 50").all()).results;
+ return page("Администрация",'<p>Участники (до 200)</p><table><tr><th>ID</th><th>Имя</th><th>Роль</th><th>Изменение</th></tr>'+users.map(u=>'<tr><td>'+u.github_id+'</td><td>'+esc(u.nickname)+'</td><td>'+esc(u.role)+'</td><td>'+(me.role==="founder"&&u.role!=="founder"&&u.github_id!==me.github_id?'<form method="post" action="/admin/role"><input type="hidden" name="id" value="'+u.github_id+'"><select name="role">'+["participant","editor","senior_editor","canon_reviewer","admin"].map(r=>'<option '+(r===u.role?'selected':'')+'>'+r+'</option>').join("")+'</select><button>Назначить</button></form>':'—')+'</td></tr>').join("")+'</table><h2>Журнал</h2>'+logs.map(l=>'<p>'+esc(l.created_at)+' · '+esc(l.action)+' · '+esc(l.target)+'</p>').join(""));
+ }
+ return json({error:"Method not allowed"},405);
+ }
  if(url.pathname==="/health"){
  await db.prepare("SELECT 1").first();
  return json({service:"Orvenopedia API",version:"0.0.3.1",status:"online",database:"connected",authentication:env.GITHUB_CLIENT_ID&&env.GITHUB_CLIENT_SECRET?"configured":"not_configured"});
@@ -45,7 +88,7 @@ export default {async fetch(request,env){
  await db.prepare("DELETE FROM sessions WHERE expires_at <= ?").bind(now).run();
  const session=random(), duration=604800;
  await db.prepare("INSERT INTO sessions (token_hash,github_id,created_at,expires_at) VALUES (?,?,?,?)").bind(await hash(session),user.id,now,now+duration).run();
- return redirect(BASE+"/api/me",[makeCookie("__Host-op_session",session,duration),makeCookie("__Host-op_state","",0)]);
+ return redirect(BASE+"/account",[makeCookie("__Host-op_session",session,duration),makeCookie("__Host-op_state","",0)]);
  }
  if(url.pathname==="/api/me"&&request.method==="GET"){
  const session=cookie(request,"__Host-op_session");
@@ -59,7 +102,7 @@ export default {async fetch(request,env){
  if(session) await db.prepare("DELETE FROM sessions WHERE token_hash=?").bind(await hash(session)).run();
  return redirect(BASE,[makeCookie("__Host-op_session","",0)]);
  }
- if(url.pathname==="/") return new Response('<!doctype html><html lang="ru"><meta charset="utf-8"><title>Орвенопедия — аккаунт</title><h1>Орвенопедия</h1><p><a href="/auth/login">Войти через GitHub</a></p><p><a href="/api/me">Мой профиль</a></p><form method="post" action="/auth/logout"><button>Выйти</button></form></html>',{headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; form-action 'self'; frame-ancestors 'none'"}});
+ if(url.pathname==="/") return new Response('<!doctype html><html lang="ru"><meta charset="utf-8"><title>Орвенопедия — аккаунт</title><h1>Орвенопедия</h1><p><a href="/auth/login">Войти через GitHub</a></p><p><a href="/account">Мой профиль</a></p><form method="post" action="/auth/logout"><button>Выйти</button></form></html>',{headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; form-action 'self'; frame-ancestors 'none'"}});
  return json({error:"Not found"},404);
  }catch(error){return json({error:"Internal server error"},500);}
 }};
