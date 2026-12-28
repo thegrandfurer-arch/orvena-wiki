@@ -26,6 +26,7 @@ theme:
 plugins:
   - search:
       lang: ru
+  - tags
 markdown_extensions:
   - attr_list
   - md_in_html
@@ -43,3 +44,11 @@ nav:
   - Экономика: economy/index.md
   - Общество: society/index.md
   - Атлас: atlas/index.md
+  - Личности: people/index.md
+  - Наука: science/index.md
+  - Служебное:
+      - wiki/index.md
+      - Стандарт статьи: wiki/standard.md
+      - Категории: wiki/categories.md
+      - Шаблоны: wiki/templates.md
+      - Канон: wiki/canon.md
