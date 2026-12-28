@@ -3,6 +3,7 @@ site_description: Всемирная энциклопедия Орвены
 site_url: https://thegrandfurer-arch.github.io/orvena-wiki/
 theme:
   name: material
+  custom_dir: overrides
   language: ru
   palette:
     - scheme: default
@@ -52,3 +53,6 @@ nav:
       - Категории: wiki/categories.md
       - Шаблоны: wiki/templates.md
       - Канон: wiki/canon.md
+      - Портал редактора: wiki/editor.md
+      - Создание статьи: wiki/create.md
+      - История и откат: wiki/revisions.md
