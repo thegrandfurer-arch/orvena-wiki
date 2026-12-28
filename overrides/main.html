@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block content %}
+{% if page and page.file %}
+{% set source = "https://github.com/thegrandfurer-arch/orvena-wiki" %}
+<nav class="wiki-actions" aria-label="Действия со статьёй">
+<a href="#">Статья</a>
+<a href="{{ source }}/issues/new?title={{ ('Обсуждение: ' ~ page.title) | urlencode }}">Обсуждение</a>
+<a href="{{ source }}/edit/main/docs/{{ page.file.src_uri | urlencode }}">Править</a>
+<a href="{{ source }}/commits/main/docs/{{ page.file.src_uri | urlencode }}">История</a>
+<a href="{{ source }}/blob/main/docs/{{ page.file.src_uri | urlencode }}">Исходник</a>
+</nav>
+{% endif %}
+{{ super() }}
+{% endblock %}
