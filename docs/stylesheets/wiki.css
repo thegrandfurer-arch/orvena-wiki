@@ -13,3 +13,5 @@
 
 .md-typeset .wiki-actions {display:flex;flex-wrap:wrap;gap:.3rem 1rem;border-bottom:1px solid var(--md-default-fg-color--lightest);padding:.5rem 0;margin-bottom:1rem;font-size:.72rem}
 .md-typeset .wiki-actions a {padding:.25rem 0}
+
+.op-tabs{display:flex;flex-wrap:wrap;gap:.4rem;border-bottom:1px solid var(--md-default-fg-color--lightest);padding:.5rem 0}.op-tabs button{border:1px solid var(--md-default-fg-color--lightest);padding:.4rem .7rem;cursor:pointer}.op-tabs button[aria-pressed=true]{border-color:var(--md-primary-fg-color);font-weight:bold}.op-admin section{min-height:5rem}
