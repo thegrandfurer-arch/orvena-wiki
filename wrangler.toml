@@ -1,0 +1,11 @@
+name = "orvena-api"
+main = "backend/worker.js"
+compatibility_date = "2026-12-29"
+keep_vars = true
+workers_dev = true
+preview_urls = false
+
+[[d1_databases]]
+binding = "DB"
+database_name = "orvena-db"
+database_id = "897ded96-59e7-4423-99ae-1efcb48a5d41"
