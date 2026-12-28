@@ -37,6 +37,8 @@ markdown_extensions:
       permalink: true
 extra_css:
   - stylesheets/wiki.css
+extra_javascript:
+  - javascripts/admin.js
 nav:
   - Главная: index.md
   - Государства: states/index.md
@@ -56,3 +58,5 @@ nav:
       - Портал редактора: wiki/editor.md
       - Создание статьи: wiki/create.md
       - История и откат: wiki/revisions.md
+      - Администрация: wiki/admin.md
+      - Личный профиль: wiki/profile.md
