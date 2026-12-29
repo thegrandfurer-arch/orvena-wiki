@@ -286,13 +286,18 @@ export default {async fetch(request,env){
  const profile=await db.prepare("SELECT p.github_id,p.nickname,p.bio,p.avatar_url,p.role,p.created_at FROM sessions s JOIN profiles p ON p.github_id=s.github_id WHERE s.token_hash=? AND s.expires_at>?").bind(await hash(session),now).first();
  return profile?json({authenticated:true,profile}):json({authenticated:false},401);
  }
- if(url.pathname==="/auth/logout"&&request.method==="POST"){
- const origin=request.headers.get("Origin");if(origin&&origin!=="null"&&origin!==BASE)return json({error:"Forbidden origin"},403);
- if(request.headers.get("Sec-Fetch-Site")==="cross-site")return json({error:"Cross-site request"},403);
+ if(url.pathname==="/auth/logout"){
  const session=cookie(request,"__Host-op_session");
- const f=await boundedForm(request);if(!session||!f||f.get("csrf")!==await hash("csrf:"+session))return json({error:"Invalid form token; open account again"},403);
- if(session) await db.prepare("DELETE FROM sessions WHERE token_hash=?").bind(await hash(session)).run();
- return redirect(BASE,[makeCookie("__Host-op_session","",0)]);
+ if(!session)return redirect(BASE+"/auth/login",[makeCookie("__Host-op_session","",0)]);
+ const csrf=await hash("csrf:"+session);
+ if(request.method==="GET")return page("Выход из аккаунта",'<p>Подтвердите завершение текущего сеанса.</p><form method="post" action="/auth/logout"><button>Выйти</button></form><p><a href="/account">Отмена</a></p>',csrf);
+ if(request.method!=="POST")return json({error:"Method not allowed"},405);
+ const origin=request.headers.get("Origin");
+ if((origin&&origin!=="null"&&origin!==BASE)||request.headers.get("Sec-Fetch-Site")==="cross-site")return redirect(BASE+"/auth/logout");
+ const f=await boundedForm(request);
+ if(!f||f.get("csrf")!==csrf)return redirect(BASE+"/auth/logout");
+ await db.prepare("DELETE FROM sessions WHERE token_hash=?").bind(await hash(session)).run();
+ return redirect(BASE+"/auth/login",[makeCookie("__Host-op_session","",0)]);
  }
  if(url.pathname==="/") return new Response('<!doctype html><html lang="ru"><meta charset="utf-8"><title>Орвенопедия — аккаунт</title><h1>Орвенопедия</h1><p><a href="/auth/login">Войти через GitHub</a></p><p><a href="/account">Мой профиль</a></p></html>',{headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; form-action 'self'; frame-ancestors 'none'"}});
  return json({error:"Not found"},404);
