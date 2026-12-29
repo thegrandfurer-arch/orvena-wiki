@@ -227,7 +227,7 @@ export default {async fetch(request,env){
  if(!proof||proof.length>2048)return json({error:"Complete anti-bot verification"},400);
  const verification=await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify",{method:"POST",body:new URLSearchParams({secret:env.TURNSTILE_SECRET_KEY,response:proof,remoteip:request.headers.get("CF-Connecting-IP")||""})});
  const verdict=await verification.json();
- if(!verification.ok||!verdict.success||verdict.hostname!==new URL(BASE).hostname||verdict.action!=="login")return json({error:"Anti-bot verification failed"},403);
+ if(!verification.ok||!verdict.success||verdict.hostname!==new URL(BASE).hostname||verdict.action!=="login")return json({error:"Anti-bot verification failed",http_status:verification.status,success:verdict.success===true,codes:Array.isArray(verdict["error-codes"])?verdict["error-codes"]:[],hostname:verdict.hostname||null,action:verdict.action||null,expected_hostname:new URL(BASE).hostname,expected_action:"login"},403);
  const state=random(), verifier=random();
  await db.prepare("DELETE FROM oauth_states WHERE expires_at <= ?").bind(now).run();
  await db.prepare("INSERT INTO oauth_states (state_hash,code_verifier,expires_at) VALUES (?,?,?)").bind(await hash(state),verifier,now+600).run();
