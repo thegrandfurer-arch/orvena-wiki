@@ -54,13 +54,28 @@ async function publication(env,p,now){
  return gh(REPO+"/pulls",token,"POST",{title:"Editorial proposal: "+p.path,head:branch,base:"main",body:"Approved proposal "+p.id});
 }
 
+async function securityTables(db){
+ await db.batch([db.prepare("CREATE TABLE IF NOT EXISTS rate_limits (bucket TEXT PRIMARY KEY, hits INTEGER NOT NULL, expires_at INTEGER NOT NULL)"),db.prepare("CREATE TABLE IF NOT EXISTS account_blocks (github_id INTEGER PRIMARY KEY, reason TEXT NOT NULL, expires_at INTEGER NOT NULL)")]);
+}
+async function throttle(db,key,now,window,limit){
+ const slot=Math.floor(now/window),bucket=key+":"+slot;
+ const row=await db.prepare("INSERT INTO rate_limits(bucket,hits,expires_at) VALUES(?,1,?) ON CONFLICT(bucket) DO UPDATE SET hits=hits+1 RETURNING hits").bind(bucket,(slot+1)*window).first();
+ if(now%60===0)await db.prepare("DELETE FROM rate_limits WHERE expires_at<=?").bind(now).run();
+ return row.hits<=limit;
+}
+async function boundedForm(request){
+ const reader=request.body?.getReader();if(!reader)return new FormData();
+ const chunks=[];let total=0;
+ while(true){const {done,value}=await reader.read();if(done)break;total+=value.length;if(total>1200000){await reader.cancel();return null;}chunks.push(value);}
+ return new Response(new Blob(chunks),{headers:{"Content-Type":request.headers.get("Content-Type")||""}}).formData();
+}
 export default {async fetch(request,env){
  const url=new URL(request.url), now=Math.floor(Date.now()/1000);
  const db=env.DB;
  try {
 
  const path=url.pathname;
- if(["/account","/admin","/account/save","/admin/role","/drafts","/drafts/edit","/drafts/save","/drafts/delete","/drafts/preview","/proposals","/proposals/submit","/proposals/view","/proposals/comment","/proposals/review","/proposals/publish","/admin/publisher"].includes(path)){
+ if(["/account","/admin","/account/save","/admin/role","/drafts","/drafts/edit","/drafts/save","/drafts/delete","/drafts/preview","/proposals","/proposals/submit","/proposals/view","/proposals/comment","/proposals/review","/proposals/publish","/admin/publisher","/admin/block"].includes(path)){
  const session=cookie(request,"__Host-op_session");
  const me=session?await db.prepare("SELECT p.* FROM sessions s JOIN profiles p ON p.github_id=s.github_id WHERE s.token_hash=? AND s.expires_at>?").bind(await hash(session),now).first():null;
  if(!me) return redirect(BASE+"/auth/login");
@@ -75,7 +90,21 @@ export default {async fetch(request,env){
  if(path.startsWith("/admin")&&!admin) return json({error:"Forbidden"},403);
  if(request.method==="POST"){
  if(request.headers.get("Origin")!==BASE) return json({error:"Forbidden"},403);
- const f=await request.formData();
+ await securityTables(db);
+ const blocked=await db.prepare("SELECT github_id FROM account_blocks WHERE github_id=? AND expires_at>?").bind(me.github_id,now).first();
+ if(blocked)return json({error:"Account temporarily blocked"},403);
+ if(!await throttle(db,"write:"+me.github_id,now,60,20))return json({error:"Too many requests"},429);
+ const limits={"/proposals/submit":5,"/proposals/comment":20,"/proposals/publish":3,"/drafts/save":60};
+ if(limits[path]&&!await throttle(db,path+":"+me.github_id,now,3600,limits[path]))return json({error:"Hourly limit exceeded"},429);
+ const f=await boundedForm(request);if(!f)return json({error:"Request too large"},413);
+ if(path==="/admin/block"){
+ if(me.role!=="founder")return json({error:"Forbidden"},403);
+ const id=Number(f.get("id")),hours=Number(f.get("hours")),reason=String(f.get("reason")||"").trim();
+ const target=await db.prepare("SELECT role FROM profiles WHERE github_id=?").bind(id).first();
+ if(!target||target.role==="founder"||!Number.isInteger(hours)||hours<0||hours>720||!reason||reason.length>500)return json({error:"Invalid block"},400);
+ await db.batch([db.prepare("INSERT INTO account_blocks(github_id,reason,expires_at) VALUES(?,?,?) ON CONFLICT(github_id) DO UPDATE SET reason=excluded.reason,expires_at=excluded.expires_at").bind(id,reason,now+hours*3600),db.prepare("INSERT INTO audit_log(actor_id,action,target) VALUES(?,?,?)").bind(me.github_id,hours?"account:block":"account:unblock",String(id))]);
+ return redirect(BASE+"/admin");
+ }
  if(path==="/proposals/publish"){
  if(!admin)return json({error:"Forbidden"},403);
  const id=String(f.get("id")||"");
@@ -112,6 +141,7 @@ export default {async fetch(request,env){
  if(!/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*\.md$/.test(article)||article.length>240||body.length>100000) return json({error:"Invalid draft"},400);
  if(id&&!await db.prepare("SELECT id FROM drafts WHERE id=? AND owner_id=?").bind(id,me.github_id).first()) return json({error:"Not found"},404);
  if(path==="/drafts/preview") return page("Предпросмотр исходного текста",'<p>Безопасный текстовый просмотр Markdown (без HTML).</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere">'+esc(body)+'</pre>'+draftForm(id,article,body));
+ if(!id){const count=await db.prepare("SELECT COUNT(*) AS n FROM drafts WHERE owner_id=?").bind(me.github_id).first();if(count.n>=100)return json({error:"Draft quota exceeded"},429);}
  const key=id||crypto.randomUUID();
  await db.prepare("INSERT INTO drafts(id,owner_id,path,body) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET path=excluded.path,body=excluded.body,updated_at=CURRENT_TIMESTAMP WHERE drafts.owner_id=excluded.owner_id").bind(key,me.github_id,article,body).run();
  return redirect(BASE+"/drafts/edit?id="+encodeURIComponent(key));
@@ -172,7 +202,7 @@ export default {async fetch(request,env){
  if(path==="/admin"){
  const users=(await db.prepare("SELECT github_id,nickname,role FROM profiles ORDER BY github_id LIMIT 200").all()).results;
  const logs=(await db.prepare("SELECT actor_id,action,target,created_at FROM audit_log ORDER BY id DESC LIMIT 50").all()).results;
- return page("Администрация",'<p><a href="/admin/publisher">Проверить подключение GitHub</a></p><p>Участники (до 200)</p><table><tr><th>ID</th><th>Имя</th><th>Роль</th><th>Изменение</th></tr>'+users.map(u=>'<tr><td>'+u.github_id+'</td><td>'+esc(u.nickname)+'</td><td>'+esc(u.role)+'</td><td>'+(me.role==="founder"&&u.role!=="founder"&&u.github_id!==me.github_id?'<form method="post" action="/admin/role"><input type="hidden" name="id" value="'+u.github_id+'"><select name="role">'+["participant","editor","senior_editor","canon_reviewer","admin"].map(r=>'<option '+(r===u.role?'selected':'')+'>'+r+'</option>').join("")+'</select><button>Назначить</button></form>':'—')+'</td></tr>').join("")+'</table><h2>Журнал</h2>'+logs.map(l=>'<p>'+esc(l.created_at)+' · '+esc(l.action)+' · '+esc(l.target)+'</p>').join(""));
+ return page("Администрация",'<p><a href="/admin/publisher">Проверить подключение GitHub</a></p><p>Участники (до 200)</p><table><tr><th>ID</th><th>Имя</th><th>Роль</th><th>Изменение</th></tr>'+users.map(u=>'<tr><td>'+u.github_id+'</td><td>'+esc(u.nickname)+'</td><td>'+esc(u.role)+'</td><td>'+(me.role==="founder"&&u.role!=="founder"&&u.github_id!==me.github_id?'<form method="post" action="/admin/role"><input type="hidden" name="id" value="'+u.github_id+'"><select name="role">'+["participant","editor","senior_editor","canon_reviewer","admin"].map(r=>'<option '+(r===u.role?'selected':'')+'>'+r+'</option>').join("")+'</select><button>Назначить</button></form>':'—')+'</td></tr>').join("")+'</table>'+(me.role==='founder'?'<h2>Модерация</h2><form method="post" action="/admin/block"><label>ID участника<input name="id" type="number" required></label><label>Часы блокировки (0 — снять)<input name="hours" type="number" min="0" max="720" required></label><label>Причина<input name="reason" maxlength="500" required></label><button>Применить</button></form>':'')+'<h2>Журнал</h2>'+logs.map(l=>'<p>'+esc(l.created_at)+' · '+esc(l.action)+' · '+esc(l.target)+'</p>').join(""));
  }
  return json({error:"Method not allowed"},405);
  }
@@ -181,6 +211,9 @@ export default {async fetch(request,env){
  return json({service:"Orvenopedia API",version:"0.0.3.1",status:"online",database:"connected",authentication:env.GITHUB_CLIENT_ID&&env.GITHUB_CLIENT_SECRET?"configured":"not_configured"});
  }
  if(url.pathname==="/auth/login"&&request.method==="GET"){
+ await securityTables(db);
+ const ip=await hash(request.headers.get("CF-Connecting-IP")||"unknown");
+ if(!await throttle(db,"login:"+ip,now,600,15))return json({error:"Too many login attempts"},429);
  if(!env.GITHUB_CLIENT_ID||!env.GITHUB_CLIENT_SECRET) return json({error:"Authentication unavailable"},503);
  const state=random(), verifier=random();
  await db.prepare("DELETE FROM oauth_states WHERE expires_at <= ?").bind(now).run();
