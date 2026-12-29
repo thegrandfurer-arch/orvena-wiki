@@ -30,7 +30,7 @@ function preview(source){
  }
  return '<article class="preview">'+out+(list?"</ul>":"")+(code?"</code></pre>":"")+"</article>";
 }
-function page(title,body){return new Response(`<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} — Орвенопедия</title><style>
+function page(title,body,csrf=""){ if(csrf)body=body.replace(/<form method="post"[^>]*>/g,tag=>tag+'<input type="hidden" name="csrf" value="'+esc(csrf)+'">');return new Response(`<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} — Орвенопедия</title><style>
 :root{color-scheme:light dark;--bg:#f8f9fa;--panel:#fff;--ink:#202122;--muted:#54595d;--line:#c8ccd1;--link:#245b96;--accent:#eaf1fa}
 @media(prefers-color-scheme:dark){:root{--bg:#17191d;--panel:#20242a;--ink:#e1e4e8;--muted:#aab1bb;--line:#414852;--link:#a8c8f2;--accent:#29384b}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,sans-serif}a{color:var(--link)}header{border-bottom:1px solid var(--line);background:var(--panel);padding:12px 24px;display:flex;justify-content:space-between;align-items:center;gap:12px}header strong{font:24px Georgia,serif}header a{text-decoration:none}.layout{max-width:1440px;margin:auto;display:grid;grid-template-columns:205px minmax(0,1fr);min-height:80vh}aside{padding:24px 16px;border-right:1px solid var(--line)}aside small{color:var(--muted);text-transform:uppercase;letter-spacing:.08em}aside a{display:block;padding:7px 9px;text-decoration:none;border-radius:3px}aside a:hover,aside a:focus{background:var(--accent)}main{padding:24px 32px;min-width:0}h1,h2,h3{font-family:Georgia,serif;font-weight:normal}h1{font-size:30px;margin:0 0 20px;border-bottom:1px solid var(--line);padding-bottom:10px}h2{font-size:22px;border-bottom:1px solid var(--line);padding-bottom:5px}label{display:block;margin:12px 0}input,textarea,select,button{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);padding:7px 10px;border-radius:3px}label input:not([type=checkbox]),textarea{display:block;width:100%;margin-top:5px}textarea{min-height:7rem;resize:vertical}button{cursor:pointer;background:var(--accent);margin:4px 4px 4px 0}button:hover{border-color:var(--link)}:focus-visible{outline:2px solid var(--link);outline-offset:2px}table{border-collapse:collapse;width:100%;background:var(--panel);overflow-wrap:anywhere}td,th{border:1px solid var(--line);padding:8px;text-align:left}th{background:var(--accent)}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--bg);padding:12px}form{margin:12px 0}.preview{background:var(--panel);border:1px solid var(--line);padding:16px;overflow-wrap:anywhere}.stats{display:flex;flex-wrap:wrap;gap:12px}.stats div{flex:1;min-width:130px;border:1px solid var(--line);background:var(--panel);padding:12px}.stats strong{display:block;font-size:23px}footer{border-top:1px solid var(--line);padding:14px 24px;color:var(--muted);text-align:right;font:italic 13px Georgia,serif}@media(max-width:700px){.layout{display:block}aside{border-right:0;border-bottom:1px solid var(--line);padding:8px;display:flex;flex-wrap:wrap;gap:4px}aside small{display:none}main{padding:16px}header{padding:10px}table{font-size:12px}td,th{padding:4px}}
@@ -98,6 +98,8 @@ export default {async fetch(request,env){
  const session=cookie(request,"__Host-op_session");
  const me=session?await db.prepare("SELECT p.* FROM sessions s JOIN profiles p ON p.github_id=s.github_id WHERE s.token_hash=? AND s.expires_at>?").bind(await hash(session),now).first():null;
  if(!me) return redirect(BASE+"/auth/login");
+ const csrf=await hash("csrf:"+session);
+ const render=(title,body)=>page(title,body,csrf);
  const admin=me.role==="founder"||me.role==="admin";
  const reviewer=admin||["senior_editor","canon_reviewer"].includes(me.role);
  if(path.startsWith("/proposals")){
@@ -108,7 +110,9 @@ export default {async fetch(request,env){
  }
  if(path.startsWith("/admin")&&!admin) return json({error:"Forbidden"},403);
  if(request.method==="POST"){
- if(request.headers.get("Origin")!==BASE) return json({error:"Forbidden"},403);
+ const origin=request.headers.get("Origin");
+ if(origin&&origin!=="null"&&origin!==BASE)return json({error:"Forbidden origin"},403);
+ if(request.headers.get("Sec-Fetch-Site")==="cross-site")return json({error:"Cross-site request"},403);
  await securityTables(db);
  const blocked=await db.prepare("SELECT github_id FROM account_blocks WHERE github_id=? AND expires_at>?").bind(me.github_id,now).first();
  if(blocked)return json({error:"Account temporarily blocked"},403);
@@ -116,6 +120,7 @@ export default {async fetch(request,env){
  const limits={"/proposals/submit":5,"/proposals/comment":20,"/proposals/publish":3,"/drafts/save":60};
  if(limits[path]&&!await throttle(db,path+":"+me.github_id,now,3600,limits[path]))return json({error:"Hourly limit exceeded"},429);
  const f=await boundedForm(request);if(!f)return json({error:"Request too large"},413);
+ if(f.get("csrf")!==csrf)return json({error:"Invalid form token; reload the page"},403);
  if(path==="/admin/block"){
  if(me.role!=="founder")return json({error:"Forbidden"},403);
  const id=Number(f.get("id")),hours=Number(f.get("hours")),reason=String(f.get("reason")||"").trim();
@@ -129,9 +134,9 @@ export default {async fetch(request,env){
  const id=String(f.get("id")||"");
  const p=await db.prepare("SELECT * FROM proposals WHERE id=? AND status='approved'").bind(id).first();
  if(!p)return json({error:"Approved proposal required"},400);
- let pr;try{pr=await publication(env,p,now);}catch(e){return page("Публикация недоступна",'<p>Проверьте настройки приложения, разрешения и путь статьи. GitHub status: '+esc(e.status||"configuration")+'</p><p><a href="/proposals">Назад</a></p>');}
+ let pr;try{pr=await publication(env,p,now);}catch(e){return render("Публикация недоступна",'<p>Проверьте настройки приложения, разрешения и путь статьи. GitHub status: '+esc(e.status||"configuration")+'</p><p><a href="/proposals">Назад</a></p>');}
  await db.prepare("INSERT INTO audit_log(actor_id,action,target) VALUES(?,?,?)").bind(me.github_id,"proposal:pull_request",id+" #"+pr.number).run();
- return page("Запрос на публикацию",'<p>Pull request #'+esc(pr.number)+'</p><p><a href="https://github.com/thegrandfurer-arch/orvena-wiki/pull/'+Number(pr.number)+'">Открыть в GitHub</a></p><p>Статья появится после слияния и успешной сборки.</p>');
+ return render("Запрос на публикацию",'<p>Pull request #'+esc(pr.number)+'</p><p><a href="https://github.com/thegrandfurer-arch/orvena-wiki/pull/'+Number(pr.number)+'">Открыть в GitHub</a></p><p>Статья появится после слияния и успешной сборки.</p>');
  }
  if(path==="/proposals/submit"){
  const d=await db.prepare("SELECT * FROM drafts WHERE id=? AND owner_id=?").bind(String(f.get("id")||""),me.github_id).first();
@@ -147,10 +152,10 @@ export default {async fetch(request,env){
  if(!body||body.length>4000)return json({error:"Comment required (1-4000)"},400);
  if(path==="/proposals/review"){
  const status=String(f.get("status"));
- if(!reviewer||p.author_id===me.github_id||!["approved","rejected"].includes(status))return json({error:"Forbidden"},403);
+ if(!reviewer||(p.author_id===me.github_id&&me.role!=="founder")||!["approved","rejected"].includes(status))return json({error:"Forbidden"},403);
  await db.batch([
  db.prepare("UPDATE proposals SET status=? WHERE id=? AND status='pending'").bind(status,id),
- db.prepare("INSERT INTO proposal_comments(proposal_id,author_id,body) SELECT ?,?,? WHERE changes()=1").bind(id,me.github_id,status+": "+body),
+ db.prepare("INSERT INTO proposal_comments(proposal_id,author_id,body) SELECT ?,?,? WHERE changes()=1").bind(id,me.github_id,status+(p.author_id===me.github_id?" (founder self-review)":"")+": "+body),
  db.prepare("INSERT INTO audit_log(actor_id,action,target) SELECT ?,?,? WHERE changes()=1").bind(me.github_id,"proposal:"+status,id)]);
  }else await db.prepare("INSERT INTO proposal_comments(proposal_id,author_id,body) VALUES(?,?,?)").bind(id,me.github_id,body).run();
  return redirect(BASE+"/proposals/view?id="+encodeURIComponent(id));
@@ -159,7 +164,7 @@ export default {async fetch(request,env){
  const id=String(f.get("id")||""), article=String(f.get("path")||"").trim(), body=String(f.get("body")||"");
  if(!/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*\.md$/.test(article)||article.length>240||body.length>100000) return json({error:"Invalid draft"},400);
  if(id&&!await db.prepare("SELECT id FROM drafts WHERE id=? AND owner_id=?").bind(id,me.github_id).first()) return json({error:"Not found"},404);
- if(path==="/drafts/preview") return page("Предпросмотр статьи",'<p>Базовый Markdown: заголовки, списки, жирный текст и код. HTML не исполняется.</p>'+preview(body)+draftForm(id,article,body));
+ if(path==="/drafts/preview") return render("Предпросмотр статьи",'<p>Базовый Markdown: заголовки, списки, жирный текст и код. HTML не исполняется.</p>'+preview(body)+draftForm(id,article,body));
  if(!id){const count=await db.prepare("SELECT COUNT(*) AS n FROM drafts WHERE owner_id=?").bind(me.github_id).first();if(count.n>=100)return json({error:"Draft quota exceeded"},429);}
  const key=id||crypto.randomUUID();
  await db.prepare("INSERT INTO drafts(id,owner_id,path,body) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET path=excluded.path,body=excluded.body,updated_at=CURRENT_TIMESTAMP WHERE drafts.owner_id=excluded.owner_id").bind(key,me.github_id,article,body).run();
@@ -189,7 +194,7 @@ export default {async fetch(request,env){
  if(request.method!=="GET") return json({error:"Method not allowed"},405);
  if(path==="/proposals"){
  const filter=url.searchParams.get("status")||"";const selected=["pending","approved","rejected"].includes(filter)?filter:"";const rows=(await db.prepare("SELECT p.id,p.path,p.status,p.created_at,u.nickname FROM proposals p JOIN profiles u ON u.github_id=p.author_id WHERE (?='' OR p.status=?) ORDER BY p.created_at DESC LIMIT 200").bind(selected,selected).all()).results;
- return page("Редакционные предложения",'<p><a href="/drafts">Создать предложение из черновика</a></p><p><a href="/proposals">Все</a> · <a href="/proposals?status=pending">На рассмотрении</a> · <a href="/proposals?status=approved">Утверждённые</a> · <a href="/proposals?status=rejected">Отклонённые</a></p><table><tr><th>Статья</th><th>Автор</th><th>Статус</th></tr>'+rows.map(p=>'<tr><td><a href="/proposals/view?id='+encodeURIComponent(p.id)+'">'+esc(p.path)+'</a></td><td>'+esc(p.nickname)+'</td><td>'+esc(statusName(p.status))+'</td></tr>').join("")+'</table>');
+ return render("Редакционные предложения",'<p><a href="/drafts">Создать предложение из черновика</a></p><p><a href="/proposals">Все</a> · <a href="/proposals?status=pending">На рассмотрении</a> · <a href="/proposals?status=approved">Утверждённые</a> · <a href="/proposals?status=rejected">Отклонённые</a></p><table><tr><th>Статья</th><th>Автор</th><th>Статус</th></tr>'+rows.map(p=>'<tr><td><a href="/proposals/view?id='+encodeURIComponent(p.id)+'">'+esc(p.path)+'</a></td><td>'+esc(p.nickname)+'</td><td>'+esc(statusName(p.status))+'</td></tr>').join("")+'</table>');
  }
  if(path==="/proposals/view"){
  const id=url.searchParams.get("id")||"";
@@ -197,32 +202,32 @@ export default {async fetch(request,env){
  if(!p)return json({error:"Not found"},404);
  const comments=(await db.prepare("SELECT c.body,c.created_at,u.nickname FROM proposal_comments c JOIN profiles u ON u.github_id=c.author_id WHERE proposal_id=? ORDER BY c.id LIMIT 200").bind(id).all()).results;
  const hidden='<input type="hidden" name="id" value="'+esc(id)+'">';
- return page(p.path,'<p>'+esc(p.nickname)+' · '+esc(statusName(p.status))+'</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere">'+esc(p.body)+'</pre><h2>Обсуждение</h2>'+comments.map(c=>'<p><strong>'+esc(c.nickname)+'</strong> · '+esc(c.created_at)+'</p><p style="white-space:pre-wrap">'+esc(c.body)+'</p>').join("")+'<form method="post" action="/proposals/comment">'+hidden+'<label>Комментарий<textarea name="body" required maxlength="4000"></textarea></label><button>Отправить</button></form>'+(reviewer&&p.author_id!==me.github_id&&p.status==="pending"?'<h2>Рецензирование</h2><form method="post" action="/proposals/review">'+hidden+'<label>Обоснование<textarea name="body" required maxlength="4000"></textarea></label><button name="status" value="approved">Утвердить</button> <button name="status" value="rejected">Отклонить</button></form>':'')+(admin&&p.status==='approved'?'<form method="post" action="/proposals/publish">'+hidden+'<button>Подготовить публикацию (PR)</button></form>':'')+'<p>Утверждение не публикует статью автоматически.</p>');
+ return render(p.path,'<p>'+esc(p.nickname)+' · '+esc(statusName(p.status))+'</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere">'+esc(p.body)+'</pre><h2>Обсуждение</h2>'+comments.map(c=>'<p><strong>'+esc(c.nickname)+'</strong> · '+esc(c.created_at)+'</p><p style="white-space:pre-wrap">'+esc(c.body)+'</p>').join("")+'<form method="post" action="/proposals/comment">'+hidden+'<label>Комментарий<textarea name="body" required maxlength="4000"></textarea></label><button>Отправить</button></form>'+(reviewer&&(p.author_id!==me.github_id||me.role==="founder")&&p.status==="pending"?'<h2>Рецензирование</h2><form method="post" action="/proposals/review">'+hidden+'<label>Обоснование<textarea name="body" required maxlength="4000"></textarea></label><button name="status" value="approved">Утвердить</button> <button name="status" value="rejected">Отклонить</button></form>':'')+(admin&&p.status==='approved'?'<form method="post" action="/proposals/publish">'+hidden+'<button>Подготовить публикацию (PR)</button></form>':'')+'<p>Утверждение не публикует статью автоматически.</p>');
  }
  if(path==="/drafts"){
  const rows=(await db.prepare("SELECT id,path,updated_at FROM drafts WHERE owner_id=? ORDER BY updated_at DESC LIMIT 200").bind(me.github_id).all()).results;
- return page("Мои черновики",'<p><a href="/drafts/edit">Создать статью</a></p><table><tr><th>Статья</th><th>Изменено</th></tr>'+rows.map(d=>'<tr><td><a href="/drafts/edit?id='+encodeURIComponent(d.id)+'">'+esc(d.path)+'</a></td><td>'+esc(d.updated_at)+'</td></tr>').join("")+'</table>');
+ return render("Мои черновики",'<p><a href="/drafts/edit">Создать статью</a></p><table><tr><th>Статья</th><th>Изменено</th></tr>'+rows.map(d=>'<tr><td><a href="/drafts/edit?id='+encodeURIComponent(d.id)+'">'+esc(d.path)+'</a></td><td>'+esc(d.updated_at)+'</td></tr>').join("")+'</table>');
  }
  if(path==="/drafts/edit"){
  const id=url.searchParams.get("id");
  const d=id?await db.prepare("SELECT * FROM drafts WHERE id=? AND owner_id=?").bind(id,me.github_id).first():{id:"",path:"",body:""};
  if(!d)return json({error:"Not found"},404);
- return page("Редактор статьи",draftForm(d.id,d.path,d.body)+(id?'<form method="post" action="/proposals/submit"><input type="hidden" name="id" value="'+esc(id)+'"><button>Предложить сохранённую версию</button></form><form method="post" action="/drafts/delete"><input type="hidden" name="id" value="'+esc(id)+'"><button>Удалить черновик</button></form>':''));
+ return render("Редактор статьи",draftForm(d.id,d.path,d.body)+(id?'<form method="post" action="/proposals/submit"><input type="hidden" name="id" value="'+esc(id)+'"><button>Предложить сохранённую версию</button></form><form method="post" action="/drafts/delete"><input type="hidden" name="id" value="'+esc(id)+'"><button>Удалить черновик</button></form>':''));
  }
  if(path==="/account"){
  const count=await db.prepare("SELECT COUNT(*) AS n FROM drafts WHERE owner_id=?").bind(me.github_id).first();
- return page("Личный кабинет",'<div class="stats"><div>Роль<strong>'+esc(roleName(me.role))+'</strong></div><div>Мои черновики<strong>'+Number(count.n)+'</strong></div></div><p>Участник с '+esc(me.created_at)+'</p><form method="post" action="/account/save"><label>Псевдоним<input name="nickname" maxlength="60" required value="'+esc(me.nickname)+'"></label><label>Описание<textarea name="bio" maxlength="2000">'+esc(me.bio)+'</textarea></label><label><input type="checkbox" name="public" '+(me.public_profile?'checked':'')+'> Публичный профиль</label><button>Сохранить</button></form>'+(admin?'<p><a href="/admin">Администрация</a></p>':'')+'<form method="post" action="/auth/logout"><button>Выйти</button></form>');
+ return render("Личный кабинет",'<div class="stats"><div>Роль<strong>'+esc(roleName(me.role))+'</strong></div><div>Мои черновики<strong>'+Number(count.n)+'</strong></div></div><p>Участник с '+esc(me.created_at)+'</p><form method="post" action="/account/save"><label>Псевдоним<input name="nickname" maxlength="60" required value="'+esc(me.nickname)+'"></label><label>Описание<textarea name="bio" maxlength="2000">'+esc(me.bio)+'</textarea></label><label><input type="checkbox" name="public" '+(me.public_profile?'checked':'')+'> Публичный профиль</label><button>Сохранить</button></form>'+(admin?'<p><a href="/admin">Администрация</a></p>':'')+'<form method="post" action="/auth/logout"><button>Выйти</button></form>');
  }
  if(path==="/admin/publisher"){
- if(!env.GITHUB_APP_ID||!env.GITHUB_APP_PRIVATE_KEY)return page("Диагностика издателя","<p>FAIL — отсутствуют настройки приложения.</p>");
+ if(!env.GITHUB_APP_ID||!env.GITHUB_APP_PRIVATE_KEY)return render("Диагностика издателя","<p>FAIL — отсутствуют настройки приложения.</p>");
  let token;
- try{token=await appToken(env,now);}catch(e){return page("Диагностика издателя","<p>PASS — настройки присутствуют.</p><p>FAIL — получение токена приложения: "+esc(e.status||"ошибка ключа или конфигурации")+"</p>");}
- try{const repo=await gh(REPO,token);return page("Диагностика издателя","<p>PASS — настройки присутствуют.</p><p>PASS — подпись JWT и получение токена установки с запрошенными правами.</p><p>PASS — доступ к "+esc(repo.full_name)+"</p><p>Запрошены Contents: write и Pull requests: write. Фактическая запись не проверялась.</p><p>Изменений в репозитории: 0.</p>");}catch(e){return page("Диагностика издателя","<p>PASS — токен получен.</p><p>FAIL — доступ к репозиторию: "+esc(e.status||"ошибка соединения")+"</p>");}
+ try{token=await appToken(env,now);}catch(e){return render("Диагностика издателя","<p>PASS — настройки присутствуют.</p><p>FAIL — получение токена приложения: "+esc(e.status||"ошибка ключа или конфигурации")+"</p>");}
+ try{const repo=await gh(REPO,token);return render("Диагностика издателя","<p>PASS — настройки присутствуют.</p><p>PASS — подпись JWT и получение токена установки с запрошенными правами.</p><p>PASS — доступ к "+esc(repo.full_name)+"</p><p>Запрошены Contents: write и Pull requests: write. Фактическая запись не проверялась.</p><p>Изменений в репозитории: 0.</p>");}catch(e){return render("Диагностика издателя","<p>PASS — токен получен.</p><p>FAIL — доступ к репозиторию: "+esc(e.status||"ошибка соединения")+"</p>");}
  }
  if(path==="/admin"){
  const users=(await db.prepare("SELECT github_id,nickname,role FROM profiles ORDER BY github_id LIMIT 200").all()).results;
  const logs=(await db.prepare("SELECT actor_id,action,target,created_at FROM audit_log ORDER BY id DESC LIMIT 50").all()).results;
- return page("Администрация",'<p><a href="/admin/publisher">Проверить подключение GitHub</a></p><p>Участники (до 200)</p><table><tr><th>ID</th><th>Имя</th><th>Роль</th><th>Изменение</th></tr>'+users.map(u=>'<tr><td>'+u.github_id+'</td><td>'+esc(u.nickname)+'</td><td>'+esc(roleName(u.role))+'</td><td>'+(me.role==="founder"&&u.role!=="founder"&&u.github_id!==me.github_id?'<form method="post" action="/admin/role"><input type="hidden" name="id" value="'+u.github_id+'"><select name="role">'+["participant","editor","senior_editor","canon_reviewer","admin"].map(r=>'<option '+(r===u.role?'selected':'')+'>'+r+'</option>').join("")+'</select><button>Назначить</button></form>':'—')+'</td></tr>').join("")+'</table>'+(me.role==='founder'?'<h2>Модерация</h2><form method="post" action="/admin/block"><label>ID участника<input name="id" type="number" required></label><label>Часы блокировки (0 — снять)<input name="hours" type="number" min="0" max="720" required></label><label>Причина<input name="reason" maxlength="500" required></label><button>Применить</button></form>':'')+'<h2>Журнал</h2>'+logs.map(l=>'<p>'+esc(l.created_at)+' · '+esc(l.action)+' · '+esc(l.target)+'</p>').join(""));
+ return render("Администрация",'<p><a href="/admin/publisher">Проверить подключение GitHub</a></p><p>Участники (до 200)</p><table><tr><th>ID</th><th>Имя</th><th>Роль</th><th>Изменение</th></tr>'+users.map(u=>'<tr><td>'+u.github_id+'</td><td>'+esc(u.nickname)+'</td><td>'+esc(roleName(u.role))+'</td><td>'+(me.role==="founder"&&u.role!=="founder"&&u.github_id!==me.github_id?'<form method="post" action="/admin/role"><input type="hidden" name="id" value="'+u.github_id+'"><select name="role">'+["participant","editor","senior_editor","canon_reviewer","admin"].map(r=>'<option '+(r===u.role?'selected':'')+'>'+r+'</option>').join("")+'</select><button>Назначить</button></form>':'—')+'</td></tr>').join("")+'</table>'+(me.role==='founder'?'<h2>Модерация</h2><form method="post" action="/admin/block"><label>ID участника<input name="id" type="number" required></label><label>Часы блокировки (0 — снять)<input name="hours" type="number" min="0" max="720" required></label><label>Причина<input name="reason" maxlength="500" required></label><button>Применить</button></form>':'')+'<h2>Журнал</h2>'+logs.map(l=>'<p>'+esc(l.created_at)+' · '+esc(l.action)+' · '+esc(l.target)+'</p>').join(""));
  }
  return json({error:"Method not allowed"},405);
  }
@@ -282,12 +287,14 @@ export default {async fetch(request,env){
  return profile?json({authenticated:true,profile}):json({authenticated:false},401);
  }
  if(url.pathname==="/auth/logout"&&request.method==="POST"){
- if(request.headers.get("Origin")!==BASE) return json({error:"Forbidden"},403);
+ const origin=request.headers.get("Origin");if(origin&&origin!=="null"&&origin!==BASE)return json({error:"Forbidden origin"},403);
+ if(request.headers.get("Sec-Fetch-Site")==="cross-site")return json({error:"Cross-site request"},403);
  const session=cookie(request,"__Host-op_session");
+ const f=await boundedForm(request);if(!session||!f||f.get("csrf")!==await hash("csrf:"+session))return json({error:"Invalid form token; open account again"},403);
  if(session) await db.prepare("DELETE FROM sessions WHERE token_hash=?").bind(await hash(session)).run();
  return redirect(BASE,[makeCookie("__Host-op_session","",0)]);
  }
- if(url.pathname==="/") return new Response('<!doctype html><html lang="ru"><meta charset="utf-8"><title>Орвенопедия — аккаунт</title><h1>Орвенопедия</h1><p><a href="/auth/login">Войти через GitHub</a></p><p><a href="/account">Мой профиль</a></p><form method="post" action="/auth/logout"><button>Выйти</button></form></html>',{headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; form-action 'self'; frame-ancestors 'none'"}});
+ if(url.pathname==="/") return new Response('<!doctype html><html lang="ru"><meta charset="utf-8"><title>Орвенопедия — аккаунт</title><h1>Орвенопедия</h1><p><a href="/auth/login">Войти через GitHub</a></p><p><a href="/account">Мой профиль</a></p></html>',{headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; form-action 'self'; frame-ancestors 'none'"}});
  return json({error:"Not found"},404);
  }catch(error){return json({error:"Internal server error"},500);}
 }};
