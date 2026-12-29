@@ -19,13 +19,48 @@ function page(title,body){return new Response('<!doctype html><html lang="ru"><m
 function draftForm(id,path,body){
  return '<form method="post" action="/drafts/save"><input type="hidden" name="id" value="'+esc(id)+'"><label>Путь статьи (например states/example.md)<input required name="path" maxlength="240" value="'+esc(path)+'"></label><label>Markdown<textarea name="body" maxlength="100000" style="min-height:24rem;font-family:monospace">'+esc(body)+'</textarea></label><button>Сохранить черновик</button> <button formaction="/drafts/preview">Предпросмотр текста</button></form>';
 }
+
+const REPO="/repos/thegrandfurer-arch/orvena-wiki";
+const bytes=s=>new TextEncoder().encode(s);
+function der(tag,data){const n=data.length;const len=n<128?[n]:n<256?[129,n]:[130,n>>8,n&255];return new Uint8Array([tag,...len,...data]);}
+async function appToken(env,now){
+ const pem=env.GITHUB_APP_PRIVATE_KEY;
+ if(!pem||!env.GITHUB_APP_ID)throw Error("Publisher not configured");
+ let key=Uint8Array.from(atob(pem.replace(/-----[^-]+-----/g,"").replace(/\s/g,"")),c=>c.charCodeAt(0));
+ if(pem.includes("BEGIN RSA PRIVATE KEY"))key=der(48,new Uint8Array([2,1,0,48,13,6,9,42,134,72,134,247,13,1,1,1,5,0,...der(4,key)]));
+ const k=await crypto.subtle.importKey("pkcs8",key,{name:"RSASSA-PKCS1-v1_5",hash:"SHA-256"},false,["sign"]);
+ const data=b64(bytes(JSON.stringify({alg:"RS256",typ:"JWT"})))+"."+b64(bytes(JSON.stringify({iat:now-60,exp:now+480,iss:String(env.GITHUB_APP_ID)})));
+ const jwt=data+"."+b64(new Uint8Array(await crypto.subtle.sign("RSASSA-PKCS1-v1_5",k,bytes(data))));
+ const installation=await gh(REPO+"/installation",jwt);
+ const token=await gh("/app/installations/"+installation.id+"/access_tokens",jwt,"POST",{repositories:["orvena-wiki"],permissions:{contents:"write",pull_requests:"write"}});
+ return token.token;
+}
+async function gh(path,token,method="GET",body){
+ const res=await fetch("https://api.github.com"+path,{method,headers:{Authorization:"Bearer "+token,Accept:"application/vnd.github+json","User-Agent":"Orvenopedia","X-GitHub-Api-Version":"2022-11-28","Content-Type":"application/json"},body:body===undefined?undefined:JSON.stringify(body)});
+ if(!res.ok){const e=Error("GitHub request failed");e.status=res.status;throw e;}return res.json();
+}
+async function publication(env,p,now){
+ if(!/^(states|history|geography|economy|society|people|science|atlas)\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*\.md$/.test(p.path))throw Error("Invalid publication path");
+ const token=await appToken(env,now), branch="editorial/"+p.id;
+ const existing=await gh(REPO+"/pulls?state=all&head=thegrandfurer-arch:"+encodeURIComponent(branch),token);
+ if(existing.length)return existing[0];
+ const main=await gh(REPO+"/git/ref/heads/main",token);
+ try{await gh(REPO+"/git/refs",token,"POST",{ref:"refs/heads/"+branch,sha:main.object.sha});}catch(e){if(e.status!==422)throw e;await gh(REPO+"/git/ref/heads/"+branch,token);}
+ const path="/contents/docs/"+p.path;
+ let old;try{old=await gh(REPO+path+"?ref="+encodeURIComponent(branch),token);}catch(e){if(e.status!==404)throw e;}
+ const raw=bytes(p.body);let binary="";for(let i=0;i<raw.length;i+=8192)binary+=String.fromCharCode(...raw.subarray(i,i+8192));
+ const content=btoa(binary);
+ if(!old||old.content?.replace(/\s/g,"")!==content)await gh(REPO+path,token,"PUT",{message:"Editorial proposal "+p.id,content,branch,...(old?{sha:old.sha}:{})});
+ return gh(REPO+"/pulls",token,"POST",{title:"Editorial proposal: "+p.path,head:branch,base:"main",body:"Approved proposal "+p.id});
+}
+
 export default {async fetch(request,env){
  const url=new URL(request.url), now=Math.floor(Date.now()/1000);
  const db=env.DB;
  try {
 
  const path=url.pathname;
- if(["/account","/admin","/account/save","/admin/role","/drafts","/drafts/edit","/drafts/save","/drafts/delete","/drafts/preview","/proposals","/proposals/submit","/proposals/view","/proposals/comment","/proposals/review"].includes(path)){
+ if(["/account","/admin","/account/save","/admin/role","/drafts","/drafts/edit","/drafts/save","/drafts/delete","/drafts/preview","/proposals","/proposals/submit","/proposals/view","/proposals/comment","/proposals/review","/proposals/publish"].includes(path)){
  const session=cookie(request,"__Host-op_session");
  const me=session?await db.prepare("SELECT p.* FROM sessions s JOIN profiles p ON p.github_id=s.github_id WHERE s.token_hash=? AND s.expires_at>?").bind(await hash(session),now).first():null;
  if(!me) return redirect(BASE+"/auth/login");
@@ -41,6 +76,15 @@ export default {async fetch(request,env){
  if(request.method==="POST"){
  if(request.headers.get("Origin")!==BASE) return json({error:"Forbidden"},403);
  const f=await request.formData();
+ if(path==="/proposals/publish"){
+ if(!admin)return json({error:"Forbidden"},403);
+ const id=String(f.get("id")||"");
+ const p=await db.prepare("SELECT * FROM proposals WHERE id=? AND status='approved'").bind(id).first();
+ if(!p)return json({error:"Approved proposal required"},400);
+ let pr;try{pr=await publication(env,p,now);}catch(e){return page("Публикация недоступна",'<p>Проверьте настройки приложения, разрешения и путь статьи. GitHub status: '+esc(e.status||"configuration")+'</p><p><a href="/proposals">Назад</a></p>');}
+ await db.prepare("INSERT INTO audit_log(actor_id,action,target) VALUES(?,?,?)").bind(me.github_id,"proposal:pull_request",id+" #"+pr.number).run();
+ return page("Запрос на публикацию",'<p>Pull request #'+esc(pr.number)+'</p><p><a href="https://github.com/thegrandfurer-arch/orvena-wiki/pull/'+Number(pr.number)+'">Открыть в GitHub</a></p><p>Статья появится после слияния и успешной сборки.</p>');
+ }
  if(path==="/proposals/submit"){
  const d=await db.prepare("SELECT * FROM drafts WHERE id=? AND owner_id=?").bind(String(f.get("id")||""),me.github_id).first();
  if(!d||!d.body.trim())return json({error:"Draft unavailable or empty"},400);
@@ -104,7 +148,7 @@ export default {async fetch(request,env){
  if(!p)return json({error:"Not found"},404);
  const comments=(await db.prepare("SELECT c.body,c.created_at,u.nickname FROM proposal_comments c JOIN profiles u ON u.github_id=c.author_id WHERE proposal_id=? ORDER BY c.id LIMIT 200").bind(id).all()).results;
  const hidden='<input type="hidden" name="id" value="'+esc(id)+'">';
- return page(p.path,'<p>'+esc(p.nickname)+' · '+esc(p.status)+'</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere">'+esc(p.body)+'</pre><h2>Обсуждение</h2>'+comments.map(c=>'<p><strong>'+esc(c.nickname)+'</strong> · '+esc(c.created_at)+'</p><p style="white-space:pre-wrap">'+esc(c.body)+'</p>').join("")+'<form method="post" action="/proposals/comment">'+hidden+'<label>Комментарий<textarea name="body" required maxlength="4000"></textarea></label><button>Отправить</button></form>'+(reviewer&&p.author_id!==me.github_id&&p.status==="pending"?'<h2>Рецензирование</h2><form method="post" action="/proposals/review">'+hidden+'<label>Обоснование<textarea name="body" required maxlength="4000"></textarea></label><button name="status" value="approved">Утвердить</button> <button name="status" value="rejected">Отклонить</button></form>':'')+'<p>Утверждение не публикует статью автоматически.</p>');
+ return page(p.path,'<p>'+esc(p.nickname)+' · '+esc(p.status)+'</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere">'+esc(p.body)+'</pre><h2>Обсуждение</h2>'+comments.map(c=>'<p><strong>'+esc(c.nickname)+'</strong> · '+esc(c.created_at)+'</p><p style="white-space:pre-wrap">'+esc(c.body)+'</p>').join("")+'<form method="post" action="/proposals/comment">'+hidden+'<label>Комментарий<textarea name="body" required maxlength="4000"></textarea></label><button>Отправить</button></form>'+(reviewer&&p.author_id!==me.github_id&&p.status==="pending"?'<h2>Рецензирование</h2><form method="post" action="/proposals/review">'+hidden+'<label>Обоснование<textarea name="body" required maxlength="4000"></textarea></label><button name="status" value="approved">Утвердить</button> <button name="status" value="rejected">Отклонить</button></form>':'')+(admin&&p.status==='approved'?'<form method="post" action="/proposals/publish">'+hidden+'<button>Подготовить публикацию (PR)</button></form>':'')+'<p>Утверждение не публикует статью автоматически.</p>');
  }
  if(path==="/drafts"){
  const rows=(await db.prepare("SELECT id,path,updated_at FROM drafts WHERE owner_id=? ORDER BY updated_at DESC LIMIT 200").bind(me.github_id).all()).results;
