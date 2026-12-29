@@ -35,8 +35,12 @@ function page(title,body,csrf=""){ if(csrf)body=body.replace(/<form method="post
 @media(prefers-color-scheme:dark){:root{--bg:#17191d;--panel:#20242a;--ink:#e1e4e8;--muted:#aab1bb;--line:#414852;--link:#a8c8f2;--accent:#29384b}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,sans-serif}a{color:var(--link)}header{border-bottom:1px solid var(--line);background:var(--panel);padding:12px 24px;display:flex;justify-content:space-between;align-items:center;gap:12px}header strong{font:24px Georgia,serif}header a{text-decoration:none}.layout{max-width:1440px;margin:auto;display:grid;grid-template-columns:205px minmax(0,1fr);min-height:80vh}aside{padding:24px 16px;border-right:1px solid var(--line)}aside small{color:var(--muted);text-transform:uppercase;letter-spacing:.08em}aside a{display:block;padding:7px 9px;text-decoration:none;border-radius:3px}aside a:hover,aside a:focus{background:var(--accent)}main{padding:24px 32px;min-width:0}h1,h2,h3{font-family:Georgia,serif;font-weight:normal}h1{font-size:30px;margin:0 0 20px;border-bottom:1px solid var(--line);padding-bottom:10px}h2{font-size:22px;border-bottom:1px solid var(--line);padding-bottom:5px}label{display:block;margin:12px 0}input,textarea,select,button{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);padding:7px 10px;border-radius:3px}label input:not([type=checkbox]),textarea{display:block;width:100%;margin-top:5px}textarea{min-height:7rem;resize:vertical}button{cursor:pointer;background:var(--accent);margin:4px 4px 4px 0}button:hover{border-color:var(--link)}:focus-visible{outline:2px solid var(--link);outline-offset:2px}table{border-collapse:collapse;width:100%;background:var(--panel);overflow-wrap:anywhere}td,th{border:1px solid var(--line);padding:8px;text-align:left}th{background:var(--accent)}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--bg);padding:12px}form{margin:12px 0}.preview{background:var(--panel);border:1px solid var(--line);padding:16px;overflow-wrap:anywhere}.stats{display:flex;flex-wrap:wrap;gap:12px}.stats div{flex:1;min-width:130px;border:1px solid var(--line);background:var(--panel);padding:12px}.stats strong{display:block;font-size:23px}footer{border-top:1px solid var(--line);padding:14px 24px;color:var(--muted);text-align:right;font:italic 13px Georgia,serif}@media(max-width:700px){.layout{display:block}aside{border-right:0;border-bottom:1px solid var(--line);padding:8px;display:flex;flex-wrap:wrap;gap:4px}aside small{display:none}main{padding:16px}header{padding:10px}table{font-size:12px}td,th{padding:4px}}
 </style></head><body><header><strong><a href="https://thegrandfurer-arch.github.io/orvena-wiki/">Орвенопедия</a></strong><a href="/account">Личный кабинет</a></header><div class="layout"><aside><small>Редакция</small><a href="/account">Мой профиль</a><a href="/drafts">Черновики</a><a href="/drafts/edit">Новая статья</a><a href="/proposals">Предложения</a></aside><main><h1>${esc(title)}</h1>${body}</main></div><footer>Made in Orven.</footer></body></html>`,{headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer"}});}
-function draftForm(id,path,body){
- return '<form method="post" action="/drafts/save"><input type="hidden" name="id" value="'+esc(id)+'"><label>Путь статьи (например states/example.md)<input required name="path" maxlength="240" value="'+esc(path)+'"></label><label>Markdown<textarea name="body" maxlength="100000" style="min-height:24rem;font-family:monospace">'+esc(body)+'</textarea></label><button>Сохранить черновик</button> <button formaction="/drafts/preview">Предпросмотр статьи</button></form>';
+const categories={states:"Государства",history:"История",geography:"География и города",economy:"Экономика",society:"Общество и организации",people:"Личности",science:"Наука и техника",atlas:"Атлас"};
+function slug(title){const map={а:"a",б:"b",в:"v",г:"g",д:"d",е:"e",ё:"yo",ж:"zh",з:"z",и:"i",й:"y",к:"k",л:"l",м:"m",н:"n",о:"o",п:"p",р:"r",с:"s",т:"t",у:"u",ф:"f",х:"kh",ц:"ts",ч:"ch",ш:"sh",щ:"shch",ъ:"",ы:"y",ь:"",э:"e",ю:"yu",я:"ya"};return Array.from(title.toLowerCase(),c=>map[c]??c).join("").normalize("NFKD").replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"").slice(0,100);}
+function draftForm(id,path,body,error="",title="",category=""){
+ const parts=path.split("/");category=category||parts[0]||"geography";if(!categories[category])category="geography";
+ title=title||body.match(/^# (.+)$/m)?.[1]||parts.at(-1)?.replace(/\.md$/,"")||"";
+ return '<form method="post" action="/drafts/save"><input type="hidden" name="id" value="'+esc(id)+'"><input type="hidden" name="path" value="'+esc(path)+'">'+(error?'<p role="alert" style="border-left:3px solid #b65b50;padding:10px">'+esc(error)+'</p>':'')+'<label>Название статьи<input required name="title" maxlength="150" value="'+esc(title)+'"></label><label>Раздел<select name="category">'+Object.entries(categories).map(([k,v])=>'<option value="'+k+'" '+(k===category?'selected':'')+'>'+v+'</option>').join("")+'</select></label><p>Путь файла создаётся автоматически. Существующий путь сохраняется.</p><label>Текст статьи (Markdown)<textarea name="body" maxlength="100000" style="min-height:24rem;font-family:monospace">'+esc(body)+'</textarea></label><button>Сохранить черновик</button> <button formaction="/drafts/preview">Предпросмотр</button> <button formaction="/drafts/submit">Отправить на рассмотрение</button></form>';
 }
 
 const REPO="/repos/thegrandfurer-arch/orvena-wiki";
@@ -94,7 +98,7 @@ export default {async fetch(request,env){
  try {
 
  const path=url.pathname;
- if(["/account","/admin","/account/save","/admin/role","/drafts","/drafts/edit","/drafts/save","/drafts/delete","/drafts/preview","/proposals","/proposals/submit","/proposals/view","/proposals/comment","/proposals/review","/proposals/publish","/admin/publisher","/admin/block"].includes(path)){
+ if(["/account","/admin","/account/save","/admin/role","/drafts","/drafts/edit","/drafts/save","/drafts/delete","/drafts/preview","/drafts/submit","/proposals","/proposals/submit","/proposals/view","/proposals/comment","/proposals/review","/proposals/publish","/admin/publisher","/admin/block"].includes(path)){
  const session=cookie(request,"__Host-op_session");
  const me=session?await db.prepare("SELECT p.* FROM sessions s JOIN profiles p ON p.github_id=s.github_id WHERE s.token_hash=? AND s.expires_at>?").bind(await hash(session),now).first():null;
  if(!me) return redirect(BASE+"/auth/login");
@@ -102,7 +106,7 @@ export default {async fetch(request,env){
  const render=(title,body)=>page(title,body,csrf);
  const admin=me.role==="founder"||me.role==="admin";
  const reviewer=admin||["senior_editor","canon_reviewer"].includes(me.role);
- if(path.startsWith("/proposals")){
+ if(path.startsWith("/proposals")||path==="/drafts/submit"){
  await db.batch([
  db.prepare("CREATE TABLE IF NOT EXISTS proposals(id TEXT PRIMARY KEY, author_id INTEGER NOT NULL REFERENCES profiles(github_id), path TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected')), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"),
  db.prepare("CREATE TABLE IF NOT EXISTS proposal_comments(id INTEGER PRIMARY KEY AUTOINCREMENT, proposal_id TEXT NOT NULL REFERENCES proposals(id), author_id INTEGER NOT NULL REFERENCES profiles(github_id), body TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
@@ -117,7 +121,7 @@ export default {async fetch(request,env){
  const blocked=await db.prepare("SELECT github_id FROM account_blocks WHERE github_id=? AND expires_at>?").bind(me.github_id,now).first();
  if(blocked)return json({error:"Account temporarily blocked"},403);
  if(!await throttle(db,"write:"+me.github_id,now,60,20))return json({error:"Too many requests"},429);
- const limits={"/proposals/submit":5,"/proposals/comment":20,"/proposals/publish":3,"/drafts/save":60};
+ const limits={"/proposals/submit":5,"/proposals/comment":20,"/proposals/publish":3,"/drafts/save":60,"/drafts/submit":5};
  if(limits[path]&&!await throttle(db,path+":"+me.github_id,now,3600,limits[path]))return json({error:"Hourly limit exceeded"},429);
  const f=await boundedForm(request);if(!f)return json({error:"Request too large"},413);
  if(f.get("csrf")!==csrf)return json({error:"Invalid form token; reload the page"},403);
@@ -160,15 +164,23 @@ export default {async fetch(request,env){
  }else await db.prepare("INSERT INTO proposal_comments(proposal_id,author_id,body) VALUES(?,?,?)").bind(id,me.github_id,body).run();
  return redirect(BASE+"/proposals/view?id="+encodeURIComponent(id));
  }
- if(path==="/drafts/save"||path==="/drafts/preview"){
- const id=String(f.get("id")||""), article=String(f.get("path")||"").trim(), body=String(f.get("body")||"");
- if(!/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*\.md$/.test(article)||article.length>240||body.length>100000) return json({error:"Invalid draft"},400);
- if(id&&!await db.prepare("SELECT id FROM drafts WHERE id=? AND owner_id=?").bind(id,me.github_id).first()) return json({error:"Not found"},404);
- if(path==="/drafts/preview") return render("Предпросмотр статьи",'<p>Базовый Markdown: заголовки, списки, жирный текст и код. HTML не исполняется.</p>'+preview(body)+draftForm(id,article,body));
- if(!id){const count=await db.prepare("SELECT COUNT(*) AS n FROM drafts WHERE owner_id=?").bind(me.github_id).first();if(count.n>=100)return json({error:"Draft quota exceeded"},429);}
+ if(["/drafts/save","/drafts/preview","/drafts/submit"].includes(path)){
+ const id=String(f.get("id")||""), title=String(f.get("title")||"").trim(), category=String(f.get("category")||""), raw=String(f.get("body")||"");
+ const old=id?await db.prepare("SELECT * FROM drafts WHERE id=? AND owner_id=?").bind(id,me.github_id).first():null;
+ if(id&&!old)return render("Редактор статьи",draftForm("","",raw,"Черновик недоступен. Текст сохранён в форме.",title,category));
+ const article=old?.path||category+"/"+slug(title)+".md";
+ const fail=msg=>render("Редактор статьи",draftForm(id,old?.path||"",raw,msg,title,category));
+ if(!title||title.length>150||!categories[category]||!slug(title))return fail("Укажите название статьи и выберите раздел.");
+ if(raw.length>99000)return fail("Текст слишком длинный. Максимум 99 000 символов.");
+ if(!raw.trim()&&path==="/drafts/submit")return fail("Напишите текст статьи перед отправкой.");
+ if(!/^(states|history|geography|economy|society|people|science|atlas)\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*\.md$/.test(article))return fail("Недопустимый путь существующего черновика.");
+ const body=raw.match(/^# /m)||raw.startsWith("---\n")?raw:"# "+title+"\n\n"+raw;
+ if(path==="/drafts/preview")return render("Редактор статьи",draftForm(id,old?.path||"",raw,"",title,category)+"<h2>Предпросмотр</h2>"+preview(body));
+ if(!id){const count=await db.prepare("SELECT COUNT(*) AS n FROM drafts WHERE owner_id=?").bind(me.github_id).first();if(count.n>=100)return fail("Достигнут лимит черновиков.");const duplicate=await db.prepare("SELECT id FROM drafts WHERE owner_id=? AND path=?").bind(me.github_id,article).first();if(duplicate)return fail("Черновик с таким названием уже существует. Откройте его в списке черновиков.");}
  const key=id||crypto.randomUUID();
- await db.prepare("INSERT INTO drafts(id,owner_id,path,body) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET path=excluded.path,body=excluded.body,updated_at=CURRENT_TIMESTAMP WHERE drafts.owner_id=excluded.owner_id").bind(key,me.github_id,article,body).run();
- return redirect(BASE+"/drafts/edit?id="+encodeURIComponent(key));
+ const save=db.prepare("INSERT INTO drafts(id,owner_id,path,body) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body,updated_at=CURRENT_TIMESTAMP WHERE drafts.owner_id=excluded.owner_id").bind(key,me.github_id,article,body);
+ if(path==="/drafts/submit"){const proposal=crypto.randomUUID();await db.batch([save,db.prepare("INSERT INTO proposals(id,author_id,path,body) VALUES(?,?,?,?)").bind(proposal,me.github_id,article,body),db.prepare("INSERT INTO audit_log(actor_id,action,target) VALUES(?,?,?)").bind(me.github_id,"proposal:submit",proposal)]);return redirect(BASE+"/proposals/view?id="+proposal);}
+ await save.run();return redirect(BASE+"/drafts/edit?id="+encodeURIComponent(key));
  }
  if(path==="/drafts/delete"){
  await db.prepare("DELETE FROM drafts WHERE id=? AND owner_id=?").bind(String(f.get("id")||""),me.github_id).run();
