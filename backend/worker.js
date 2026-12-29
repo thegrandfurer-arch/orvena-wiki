@@ -60,7 +60,7 @@ export default {async fetch(request,env){
  try {
 
  const path=url.pathname;
- if(["/account","/admin","/account/save","/admin/role","/drafts","/drafts/edit","/drafts/save","/drafts/delete","/drafts/preview","/proposals","/proposals/submit","/proposals/view","/proposals/comment","/proposals/review","/proposals/publish"].includes(path)){
+ if(["/account","/admin","/account/save","/admin/role","/drafts","/drafts/edit","/drafts/save","/drafts/delete","/drafts/preview","/proposals","/proposals/submit","/proposals/view","/proposals/comment","/proposals/review","/proposals/publish","/admin/publisher"].includes(path)){
  const session=cookie(request,"__Host-op_session");
  const me=session?await db.prepare("SELECT p.* FROM sessions s JOIN profiles p ON p.github_id=s.github_id WHERE s.token_hash=? AND s.expires_at>?").bind(await hash(session),now).first():null;
  if(!me) return redirect(BASE+"/auth/login");
@@ -163,10 +163,16 @@ export default {async fetch(request,env){
  if(path==="/account"){
  return page("Личный кабинет",'<p>Роль: '+esc(me.role)+'</p><form method="post" action="/account/save"><label>Псевдоним<input name="nickname" maxlength="60" required value="'+esc(me.nickname)+'"></label><label>Описание<textarea name="bio" maxlength="2000">'+esc(me.bio)+'</textarea></label><label><input type="checkbox" name="public" '+(me.public_profile?'checked':'')+'> Публичный профиль</label><button>Сохранить</button></form>'+(admin?'<p><a href="/admin">Администрация</a></p>':'')+'<form method="post" action="/auth/logout"><button>Выйти</button></form>');
  }
+ if(path==="/admin/publisher"){
+ if(!env.GITHUB_APP_ID||!env.GITHUB_APP_PRIVATE_KEY)return page("Диагностика издателя","<p>FAIL — отсутствуют настройки приложения.</p>");
+ let token;
+ try{token=await appToken(env,now);}catch(e){return page("Диагностика издателя","<p>PASS — настройки присутствуют.</p><p>FAIL — получение токена приложения: "+esc(e.status||"ошибка ключа или конфигурации")+"</p>");}
+ try{const repo=await gh(REPO,token);return page("Диагностика издателя","<p>PASS — настройки присутствуют.</p><p>PASS — подпись JWT и получение токена установки с запрошенными правами.</p><p>PASS — доступ к "+esc(repo.full_name)+"</p><p>Запрошены Contents: write и Pull requests: write. Фактическая запись не проверялась.</p><p>Изменений в репозитории: 0.</p>");}catch(e){return page("Диагностика издателя","<p>PASS — токен получен.</p><p>FAIL — доступ к репозиторию: "+esc(e.status||"ошибка соединения")+"</p>");}
+ }
  if(path==="/admin"){
  const users=(await db.prepare("SELECT github_id,nickname,role FROM profiles ORDER BY github_id LIMIT 200").all()).results;
  const logs=(await db.prepare("SELECT actor_id,action,target,created_at FROM audit_log ORDER BY id DESC LIMIT 50").all()).results;
- return page("Администрация",'<p>Участники (до 200)</p><table><tr><th>ID</th><th>Имя</th><th>Роль</th><th>Изменение</th></tr>'+users.map(u=>'<tr><td>'+u.github_id+'</td><td>'+esc(u.nickname)+'</td><td>'+esc(u.role)+'</td><td>'+(me.role==="founder"&&u.role!=="founder"&&u.github_id!==me.github_id?'<form method="post" action="/admin/role"><input type="hidden" name="id" value="'+u.github_id+'"><select name="role">'+["participant","editor","senior_editor","canon_reviewer","admin"].map(r=>'<option '+(r===u.role?'selected':'')+'>'+r+'</option>').join("")+'</select><button>Назначить</button></form>':'—')+'</td></tr>').join("")+'</table><h2>Журнал</h2>'+logs.map(l=>'<p>'+esc(l.created_at)+' · '+esc(l.action)+' · '+esc(l.target)+'</p>').join(""));
+ return page("Администрация",'<p><a href="/admin/publisher">Проверить подключение GitHub</a></p><p>Участники (до 200)</p><table><tr><th>ID</th><th>Имя</th><th>Роль</th><th>Изменение</th></tr>'+users.map(u=>'<tr><td>'+u.github_id+'</td><td>'+esc(u.nickname)+'</td><td>'+esc(u.role)+'</td><td>'+(me.role==="founder"&&u.role!=="founder"&&u.github_id!==me.github_id?'<form method="post" action="/admin/role"><input type="hidden" name="id" value="'+u.github_id+'"><select name="role">'+["participant","editor","senior_editor","canon_reviewer","admin"].map(r=>'<option '+(r===u.role?'selected':'')+'>'+r+'</option>').join("")+'</select><button>Назначить</button></form>':'—')+'</td></tr>').join("")+'</table><h2>Журнал</h2>'+logs.map(l=>'<p>'+esc(l.created_at)+' · '+esc(l.action)+' · '+esc(l.target)+'</p>').join(""));
  }
  return json({error:"Method not allowed"},405);
  }
