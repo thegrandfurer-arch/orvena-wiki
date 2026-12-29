@@ -219,7 +219,9 @@ export default {async fetch(request,env){
  const ip=await hash(request.headers.get("CF-Connecting-IP")||"unknown");
  if(!await throttle(db,"login:"+ip,now,600,15))return json({error:"Too many login attempts"},429);
  if(!env.GITHUB_CLIENT_ID||!env.GITHUB_CLIENT_SECRET||!env.TURNSTILE_SECRET_KEY) return json({error:"Authentication unavailable"},503);
- if(request.headers.get("Origin")!==BASE)return json({error:"Forbidden"},403);
+ const origin=request.headers.get("Origin");
+ if(origin&&origin!=="null"&&origin!==BASE)return json({error:"Forbidden origin"},403);
+ if(request.headers.get("Sec-Fetch-Site")==="cross-site")return json({error:"Cross-site login forbidden"},403);
  const form=await boundedForm(request);
  const proof=String(form?.get("cf-turnstile-response")||"");
  if(!proof||proof.length>2048)return json({error:"Complete anti-bot verification"},400);
