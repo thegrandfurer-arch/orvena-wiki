@@ -137,9 +137,22 @@ export default {async fetch(request,env){
  if(!admin)return json({error:"Forbidden"},403);
  const id=String(f.get("id")||"");
  const p=await db.prepare("SELECT * FROM proposals WHERE id=? AND status='approved'").bind(id).first();
- if(!p)return json({error:"Approved proposal required"},400);
- let pr;try{pr=await publication(env,p,now);}catch(e){return render("Публикация недоступна",'<p>Проверьте настройки приложения, разрешения и путь статьи. GitHub status: '+esc(e.status||"configuration")+'</p><p><a href="/proposals">Назад</a></p>');}
+ if(!p)return render("Публикация",'<p>Сначала утвердите предложение.</p><a href="/proposals">К предложениям</a>');
+ let pr;try{pr=await publication(env,p,now);}catch(e){return render("Публикация недоступна",'<p>Не удалось подготовить публикацию. GitHub: '+esc(e.status||"ошибка конфигурации")+'</p><p><a href="/proposals/view?id='+encodeURIComponent(id)+'">Вернуться к предложению</a></p>');}
  await db.prepare("INSERT INTO audit_log(actor_id,action,target) VALUES(?,?,?)").bind(me.github_id,"proposal:pull_request",id+" #"+pr.number).run();
+ if(me.role==="founder"){
+ try{
+ const token=await appToken(env,now);
+ const current=await gh(REPO+"/pulls/"+Number(pr.number),token);
+ if(!current.merged){
+ if(current.state!=="open")throw Error("PR closed");
+ const result=await gh(REPO+"/pulls/"+Number(pr.number)+"/merge",token,"PUT",{sha:current.head.sha,merge_method:"merge"});
+ if(!result.merged)throw Error("Merge refused");
+ }
+ await db.prepare("INSERT INTO audit_log(actor_id,action,target) VALUES(?,?,?)").bind(me.github_id,"proposal:merged",id+" #"+pr.number).run();
+ return render("Статья передана на публикацию",'<p>Изменения объединены с основной веткой. Дождитесь сборки сайта.</p><p><a href="https://thegrandfurer-arch.github.io/orvena-wiki/'+esc(p.path.replace(/\.md$/,"/"))+'">Открыть статью после сборки</a></p><p><a href="https://github.com/thegrandfurer-arch/orvena-wiki/actions">Проверить сборку</a></p><p><a href="/proposals/view?id='+encodeURIComponent(id)+'">К предложению</a></p>');
+ }catch(e){return render("Требуется проверка публикации",'<p>Запрос создан, но автоматическое слияние не подтверждено. GitHub: '+esc(e.status||"слияние недоступно")+'</p><a href="https://github.com/thegrandfurer-arch/orvena-wiki/pull/'+Number(pr.number)+'">Проверить запрос</a>');}
+ }
  return render("Запрос на публикацию",'<p>Pull request #'+esc(pr.number)+'</p><p><a href="https://github.com/thegrandfurer-arch/orvena-wiki/pull/'+Number(pr.number)+'">Открыть в GitHub</a></p><p>Статья появится после слияния и успешной сборки.</p>');
  }
  if(path==="/proposals/submit"){
@@ -214,7 +227,7 @@ export default {async fetch(request,env){
  if(!p)return json({error:"Not found"},404);
  const comments=(await db.prepare("SELECT c.body,c.created_at,u.nickname FROM proposal_comments c JOIN profiles u ON u.github_id=c.author_id WHERE proposal_id=? ORDER BY c.id LIMIT 200").bind(id).all()).results;
  const hidden='<input type="hidden" name="id" value="'+esc(id)+'">';
- return render(p.path,'<p>'+esc(p.nickname)+' · '+esc(statusName(p.status))+'</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere">'+esc(p.body)+'</pre><h2>Обсуждение</h2>'+comments.map(c=>'<p><strong>'+esc(c.nickname)+'</strong> · '+esc(c.created_at)+'</p><p style="white-space:pre-wrap">'+esc(c.body)+'</p>').join("")+'<form method="post" action="/proposals/comment">'+hidden+'<label>Комментарий<textarea name="body" required maxlength="4000"></textarea></label><button>Отправить</button></form>'+(reviewer&&(p.author_id!==me.github_id||me.role==="founder")&&p.status==="pending"?'<h2>Рецензирование</h2><form method="post" action="/proposals/review">'+hidden+'<label>Обоснование<textarea name="body" required maxlength="4000"></textarea></label><button name="status" value="approved">Утвердить</button> <button name="status" value="rejected">Отклонить</button></form>':'')+(admin&&p.status==='approved'?'<form method="post" action="/proposals/publish">'+hidden+'<button>Подготовить публикацию (PR)</button></form>':'')+'<p>Утверждение не публикует статью автоматически.</p>');
+ return render(p.path,'<p>'+esc(p.nickname)+' · '+esc(statusName(p.status))+'</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere">'+esc(p.body)+'</pre><h2>Обсуждение</h2>'+comments.map(c=>'<p><strong>'+esc(c.nickname)+'</strong> · '+esc(c.created_at)+'</p><p style="white-space:pre-wrap">'+esc(c.body)+'</p>').join("")+'<form method="post" action="/proposals/comment">'+hidden+'<label>Комментарий<textarea name="body" required maxlength="4000"></textarea></label><button>Отправить</button></form>'+(reviewer&&(p.author_id!==me.github_id||me.role==="founder")&&p.status==="pending"?'<h2>Рецензирование</h2><form method="post" action="/proposals/review">'+hidden+'<label>Обоснование<textarea name="body" required maxlength="4000"></textarea></label><button name="status" value="approved">Утвердить</button> <button name="status" value="rejected">Отклонить</button></form>':'')+(admin&&p.status==='approved'?'<form method="post" action="/proposals/publish">'+hidden+'<button>Опубликовать / подготовить PR</button></form>':'')+'<p>Утверждение не публикует статью автоматически.</p>');
  }
  if(path==="/drafts"){
  const rows=(await db.prepare("SELECT id,path,updated_at FROM drafts WHERE owner_id=? ORDER BY updated_at DESC LIMIT 200").bind(me.github_id).all()).results;
