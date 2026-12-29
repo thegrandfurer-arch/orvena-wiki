@@ -217,6 +217,8 @@ export default {async fetch(request,env){
  return json({error:"Method not allowed"},405);
  }
  if(request.method!=="GET") return json({error:"Method not allowed"},405);
+ const returnPages={"/drafts/save":"/drafts","/drafts/preview":"/drafts/edit","/drafts/submit":"/drafts","/drafts/delete":"/drafts","/proposals/submit":"/proposals","/proposals/comment":"/proposals","/proposals/review":"/proposals","/proposals/publish":"/proposals","/account/save":"/account","/admin/role":"/admin","/admin/block":"/admin"};
+ if(returnPages[path])return redirect(BASE+returnPages[path]);
  if(path==="/proposals"){
  const filter=url.searchParams.get("status")||"";const selected=["pending","approved","rejected"].includes(filter)?filter:"";const rows=(await db.prepare("SELECT p.id,p.path,p.status,p.created_at,u.nickname FROM proposals p JOIN profiles u ON u.github_id=p.author_id WHERE (?='' OR p.status=?) ORDER BY p.created_at DESC LIMIT 200").bind(selected,selected).all()).results;
  return render("Редакционные предложения",'<p><a href="/drafts">Создать предложение из черновика</a></p><p><a href="/proposals">Все</a> · <a href="/proposals?status=pending">На рассмотрении</a> · <a href="/proposals?status=approved">Утверждённые</a> · <a href="/proposals?status=rejected">Отклонённые</a></p><table><tr><th>Статья</th><th>Автор</th><th>Статус</th></tr>'+rows.map(p=>'<tr><td><a href="/proposals/view?id='+encodeURIComponent(p.id)+'">'+esc(p.path)+'</a></td><td>'+esc(p.nickname)+'</td><td>'+esc(statusName(p.status))+'</td></tr>').join("")+'</table>');
