@@ -211,10 +211,21 @@ export default {async fetch(request,env){
  return json({service:"Orvenopedia API",version:"0.0.3.1",status:"online",database:"connected",authentication:env.GITHUB_CLIENT_ID&&env.GITHUB_CLIENT_SECRET?"configured":"not_configured"});
  }
  if(url.pathname==="/auth/login"&&request.method==="GET"){
+ if(!env.TURNSTILE_SITE_KEY||!env.TURNSTILE_SECRET_KEY)return json({error:"Login protection not configured"},503);
+ return new Response('<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Вход в Орвенопедию</title><script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script><h1>Вход в Орвенопедию</h1><form method="post" action="/auth/login"><div class="cf-turnstile" data-sitekey="'+esc(env.TURNSTILE_SITE_KEY)+'" data-action="login"></div><button>Продолжить через GitHub</button></form></html>',{headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; script-src https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'","Referrer-Policy":"no-referrer"}});
+ }
+ if(url.pathname==="/auth/login"&&request.method==="POST"){
  await securityTables(db);
  const ip=await hash(request.headers.get("CF-Connecting-IP")||"unknown");
  if(!await throttle(db,"login:"+ip,now,600,15))return json({error:"Too many login attempts"},429);
- if(!env.GITHUB_CLIENT_ID||!env.GITHUB_CLIENT_SECRET) return json({error:"Authentication unavailable"},503);
+ if(!env.GITHUB_CLIENT_ID||!env.GITHUB_CLIENT_SECRET||!env.TURNSTILE_SECRET_KEY) return json({error:"Authentication unavailable"},503);
+ if(request.headers.get("Origin")!==BASE)return json({error:"Forbidden"},403);
+ const form=await boundedForm(request);
+ const proof=String(form?.get("cf-turnstile-response")||"");
+ if(!proof||proof.length>2048)return json({error:"Complete anti-bot verification"},400);
+ const verification=await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify",{method:"POST",body:new URLSearchParams({secret:env.TURNSTILE_SECRET_KEY,response:proof,remoteip:request.headers.get("CF-Connecting-IP")||""})});
+ const verdict=await verification.json();
+ if(!verification.ok||!verdict.success||verdict.hostname!==new URL(BASE).hostname||verdict.action!=="login")return json({error:"Anti-bot verification failed"},403);
  const state=random(), verifier=random();
  await db.prepare("DELETE FROM oauth_states WHERE expires_at <= ?").bind(now).run();
  await db.prepare("INSERT INTO oauth_states (state_hash,code_verifier,expires_at) VALUES (?,?,?)").bind(await hash(state),verifier,now+600).run();
